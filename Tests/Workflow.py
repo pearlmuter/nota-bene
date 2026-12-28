@@ -27,3 +27,7 @@ print("Speech, target, tempo, Basic Pitch, pYIN and Demucs execution passed")
 
 subprocess.run(["ffmpeg","-y","-loglevel","error","-f","lavfi","-i",
                 "color=c=navy:s=480x320:r=12:d=1","-c:v","mpeg4",".build/hand-test.mp4"],check=True)
+for pulse in (60,72,84,96,108,120,135):
+    guess=tempo([{"time":i*60/pulse} for i in range(24)])
+    assert guess==pulse, (pulse,guess)
+print("Multi-beat tempo regression passed")

@@ -43,7 +43,7 @@ final class Editor: ObservableObject {
       StoredTake(
         id: take, url: media, mediaID: mediaID, start: analyzedStart, length: analyzedLength,
         raw: raw, notes: clip, grid: grid, split: split, mono: mono, instruction: instruction,
-        tempo: tempoHint, timing: sourceTiming), at: 0)
+        tempo: tempoHint, timing: sourceTiming, threshold: threshold, attacks: attacks), at: 0)
     takes = Array(takes.prefix(10))
   }
   func restore(_ saved: StoredTake) {
@@ -61,6 +61,8 @@ final class Editor: ObservableObject {
     tempoHint = saved.tempo
     clip = saved.notes
     sourceTiming = saved.timing
+    threshold = saved.threshold
+    attacks = saved.attacks
     take = UUID()
     panel = 0
     status = "Restored a take · Audio sharing is off"
@@ -69,6 +71,13 @@ final class Editor: ObservableObject {
   @Published var pitchTrack = false
   @Published var stem = "mix"
   @Published var split = 1
+  @Published var threshold = 50
+  @Published var attacks = true
+  var filtered: [Detection] {
+    mono
+      ? raw
+      : raw.filter { $0.confidence * 100 >= Double(threshold) && (!attacks || $0.attack != false) }
+  }
   @Published var tempoHint: Int?
   @Published var instruction = ""
   @Published var cueWarning = ""
@@ -389,9 +398,10 @@ final class Editor: ObservableObject {
   }
   func requantize() {
     originalTake = []
+    let detected = filtered
     clip = allocateVoices(
-      quantize(raw, seconds: score.seconds, grid: grid, mono: mono), count: mono ? 1 : split)
-    let first = raw.map(\.time).min() ?? 0
+      quantize(detected, seconds: score.seconds, grid: grid, mono: mono), count: mono ? 1 : split)
+    let first = detected.map(\.time).min() ?? 0
     for i in clip.indices {
       clip[i].recordingID = mediaID
       if sourceTiming, let onset = clip[i].source {

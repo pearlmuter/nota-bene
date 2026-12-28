@@ -31,6 +31,8 @@ Import a local recording or video with ⌘I. Set **Melody** for a single line or
 
 The first pass covers 30 seconds. Mark in and out points or edit the start and length in seconds. Analyze up to ten minutes per pass, or two minutes with separation. Loop the selected range at reduced speed for comparison. Inspect the division into voices before insertion. It estimates independent lines from pitch, overlap and continuity. Start low enough in the four voices to fit the split.
 
+Polyphonic mode starts with a minimum model score of 50% and a **Require a fresh attack** filter. It looks for a rise in the fundamental or third harmonic to reduce false notes from strings still ringing. If quiet or legato notes disappear, disable the filter or lower the threshold. The raw candidates remain available without rerunning the model. Tempo is estimated from several beat intervals and can still be off by a factor of two.
+
 For guitar videos with a stable camera, choose **Check guitar positions**. Mark the nut and twelfth fret wire along the middle of the neck. Vision samples fingertips near note onsets. The editor compares the projected positions to candidate frets from the pitch and tuning. Use suggestions only after review. A moving camera, hidden hand, foreshortening and very short notes can cause errors. Unresolved positions fall back to a fret and string heuristic. A question mark means no free playable string was found.
 
 ## Compose and perform
@@ -69,6 +71,16 @@ bash Tests/run.sh
 ```
 
 The suite uses macOS speech synthesis, temporary audio and video fixtures, local models, Vision on a blank frame, projection geometry, an offline Astra response, native editing and playback, MIDI parsing, XML round trips and WAV signal checks. It briefly plays audio using the system output. The Swift integration target uses an isolated recovery directory. Tests/Bridge.py is a separate live check for a disposable example session. It inserts and undoes one note and changes selection and history.
+
+### Guitar regression
+
+To reproduce the local benchmark, render the eight-bar study without TAB, then run the following with the corresponding MusicXML and WAV files.
+
+```sh
+.venv/bin/python Tests/Guitar.py study.musicxml study.wav
+```
+
+The comparison uses distinct (MIDI pitch, eighth-grid onset) pairs. A MuseScore render at 84 BPM produced 72 matches, 3 extras and 0 omissions with the default filters. The same recording at 85% and 118% speed produced 69 and 70 matches respectively. These are development examples used to tune the filters. They do not measure durations, fingering, voice assignment or general accuracy on live performances.
 
 ## Credits
 

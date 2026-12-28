@@ -313,6 +313,28 @@ struct Inspector: View {
       if let tempo = e.tempoHint, tempo != e.score.bpm {
         Button("Use estimated tempo · " + String(tempo) + " BPM") { e.edit { $0.bpm = tempo } }
       }
+      if !e.mono && !e.raw.isEmpty {
+        Stepper(
+          "Minimum score   " + String(e.threshold) + "%",
+          value: Binding(
+            get: { e.threshold },
+            set: {
+              e.threshold = $0
+              e.requantize()
+            }), in: 0...95, step: 5)
+        Toggle(
+          "Require a fresh attack",
+          isOn: Binding(
+            get: { e.attacks },
+            set: {
+              e.attacks = $0
+              e.requantize()
+            }))
+        Text(
+          String(e.raw.count - e.filtered.count)
+            + " detections hidden. Lower the score or allow sustained tones to restore them."
+        ).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       if !e.clip.isEmpty {
         HStack {
           Button {

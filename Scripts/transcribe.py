@@ -98,20 +98,59 @@ def track(samples, start):
     return notes
 
 
+def verify_attack(samples, notes, start):
+    """Flag sustained partials that lack an independent attack.
+
+    An octave above also feeds the even harmonics, so check the fundamental
+    and third harmonic. Keep the raw detections for manual recovery.
+    """
+    size=round(RATE*.070)
+    window=np.hanning(size)
+    angle=np.arange(size)*2j*np.pi/RATE
+    peak=max(.001,float(np.max(abs(samples))))
+    floor=peak*0.0008
+    kernels={}
+    for event in notes:
+        pitch=event["p"]
+        if pitch not in kernels:
+            freq=440*2**((pitch-69)/12)
+            kernels[pitch]=[window*np.exp(angle*h*freq)/size for h in (1,3) if h*freq<RATE/2]
+        center=round((event["time"]-start)*RATE)
+        def level(delta,kernel):
+            offset=center+round(delta*RATE)
+            if offset<0 or offset+size>len(samples):
+                return 0
+            return abs(np.dot(samples[offset:offset+size],kernel))
+        event["attack"]=bool(center<RATE*.10 or any(
+            max(level(t,kernel) for t in (-.02,.02,.06))>=max(floor,level(-.12,kernel)*1.414)
+            for kernel in kernels[pitch]))
+
+
 def tempo(notes):
-    times = np.array(sorted(set(n["time"] for n in notes)))
+    """Estimate a pulse using multi-beat phase agreement, tolerating omitted notes."""
+    strong=[n for n in notes if n.get("confidence",1)>=.48]
+    selected=strong if len(strong)>=4 else notes
+    times=np.array(sorted(set(n["time"] for n in selected)))
     if len(times)<4:
         return None
-    gaps = np.diff(times)
-    gaps = gaps[(gaps>.12)&(gaps<2.5)]
+    times=times[np.r_[True,np.diff(times)>.09]][:512]
+    if len(times)<4:
+        return None
+    gaps=np.diff(times)
+    gaps=gaps[(gaps>.12)&(gaps<2.5)]
     if len(gaps)<3:
         return None
-    # Prefer a pulse near a walking tempo among equally good subdivisions.
+    distances=np.concatenate([times[k:]-times[:-k] for k in range(1,min(16,len(times)))])
+    distances=distances[(distances>.18)&(distances<8)]
+    if not len(distances):
+        return None
     def cost(bpm):
-        beats = gaps*bpm/60
-        return np.mean(np.min(abs(beats[:,None]-[.25,.5,1,1.5,2,3,4]),axis=1)/beats)+.035*abs(np.log2(bpm/96))
-    return min(range(40,201), key=cost)
-
+        beats=gaps*bpm/60
+        subdivisions=np.mean(np.min(abs(beats[:,None]-[.25,.5,1,1.5,2,3,4]),axis=1)/beats)
+        phase=distances*bpm/30
+        err=np.minimum(abs(phase-np.rint(phase)),.25)
+        return subdivisions+.02*np.mean(abs(beats-2)<.08)+.045*np.mean(abs(beats-1.5)<.08)+.045*abs(np.log2(bpm/96))+.8*np.mean(err)
+    return min(range(40,201),key=cost)
 
 def run(path, start, length, mode, cue, stem):
     if stem != "mix" and length>120:
@@ -128,7 +167,10 @@ def run(path, start, length, mode, cue, stem):
         notes = track(samples,start)
     else:
         notes = detect_samples(samples,start,mode=="mono")
-    return dict(notes=notes, instruction=text, target=target, tempo=tempo(notes), musicStart=start)
+    if mode=="poly" and notes:
+        verify_attack(samples, notes, start)
+    pulse=tempo([n for n in notes if n.get("attack",True)])
+    return dict(notes=notes, instruction=text, target=target, tempo=pulse, musicStart=start)
 
 
 if __name__ == "__main__":

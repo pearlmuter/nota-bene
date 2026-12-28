@@ -171,6 +171,7 @@ struct Score: Codable, Equatable {
 struct Detection: Codable {
   var p: Int
   var time, duration, confidence: Double
+  var attack: Bool?
 }
 func quantize(_ raw: [Detection], seconds: Double, grid: Int, mono: Bool) -> [Note] {
   guard let start = raw.map(\.time).min() else { return [] }
@@ -280,4 +281,6 @@ struct StoredTake: Identifiable {
   let instruction: String
   let tempo: Int?
   let timing: Bool
+  let threshold: Int
+  let attacks: Bool
 }

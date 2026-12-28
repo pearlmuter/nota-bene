@@ -1,0 +1,239 @@
+import CoreText
+import SwiftUI
+
+let ink = Color(red: 0.13, green: 0.15, blue: 0.16)
+let paper = Color(red: 1, green: 0.994, blue: 0.967)
+let teal = Color(red: 0.02, green: 0.40, blue: 0.36)
+let clay = Color(red: 0.76, green: 0.32, blue: 0.18)
+private let music = CTFontCreateWithName("Bravura" as CFString, 40, nil)
+private func glyph(_ code: Int, _ x: Double, _ y: Double, _ scale: Double = 1) -> Path {
+  var char = UniChar(code)
+  var g: CGGlyph = 0
+  CTFontGetGlyphsForCharacters(music, &char, &g, 1)
+  var transform = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: x, ty: y)
+  guard let path = CTFontCreatePathForGlyph(music, g, &transform) else { return Path() }
+  return Path(path)
+}
+private let naturals = [0, 2, 4, 5, 7, 9, 11]
+func step(_ p: Int) -> Int { p / 12 * 7 + [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6][p % 12] }
+
+struct Staff: View {
+  @ObservedObject var e: Editor
+  let row: Int
+  let width: Double
+  var s: Score { e.score }
+  var showTab: Bool { s.guitar && e.tab }
+  var height: Double { showTab ? 238 : 162 }
+  var base: Int { step(s.guitar ? 52 : s.instrument == 4 ? 43 : 64) }
+  var per: Int { width > 990 ? 4 : width > 715 ? 3 : 2 }
+  var first: Int { row * per }
+  var w: Double { (width - 70) / Double(per) }
+  var local: [Note] { s.notes.filter { $0.t < (first + per) * s.span && $0.end > first * s.span } }
+  func x(_ t: Int) -> Double {
+    let b = t / s.span - first
+    return 70 + Double(b) * w + 20 + Double(t % s.span) / Double(s.span) * (w - 27)
+  }
+  func y(_ n: Note) -> Double { 92 - Double(step(n.p) - base) * 5 }
+  func click(_ point: CGPoint) {
+    let col = Int(floor((point.x - 70) / w))
+    let b = first + col
+    guard col >= 0, col < per, b < s.bars else { return }
+    let rel = (point.x - 90 - Double(col) * w) / (w - 27) * Double(s.span)
+    let t = b * s.span + min(s.span - 1, max(0, Int(rel.rounded())))
+    let isTab = showTab && point.y > 126
+    let string = min(6, max(1, Int(((point.y - 144) / 12).rounded()) + 1))
+    let hit = local.min { a, b in
+      func dist(_ n: Note) -> Double {
+        hypot(x(n.t) - point.x, (isTab ? 144 + Double((n.string ?? 0) - 1) * 12 : y(n)) - point.y)
+      }
+      return dist(a) < dist(b)
+    }
+    if let hit, abs(x(hit.t) - point.x) < 10,
+      isTab ? hit.string == string : abs(y(hit) - point.y) < 8
+    {
+      e.choose(hit)
+      return
+    }
+    e.go(t)
+    if e.writing {
+      if isTab {
+        e.enter(s.tuning[string - 1] + s.capo)
+      } else {
+        let line = base + Int(((92 - point.y) / 5).rounded())
+        e.enter(line / 7 * 12 + naturals[line % 7])
+      }
+    }
+  }
+  var body: some View {
+    Canvas { c, _ in
+      func line(
+        _ x: Double, _ y: Double, _ x2: Double, _ y2: Double, _ size: Double = 0.85,
+        _ color: Color = ink
+      ) {
+        var p = Path()
+        p.move(to: CGPoint(x: x, y: y))
+        p.addLine(to: CGPoint(x: x2, y: y2))
+        c.stroke(p, with: .color(color), lineWidth: size)
+      }
+      func label(
+        _ text: String, _ x: Double, _ y: Double, _ size: Double, _ color: Color = ink,
+        _ bold: Bool = false
+      ) {
+        c.draw(
+          Text(text).font(
+            .system(size: size, weight: bold ? .semibold : .regular, design: .rounded)
+          ).foregroundColor(color), at: CGPoint(x: x, y: y))
+      }
+      func mark(_ code: Int, _ x: Double, _ y: Double, _ scale: Double = 1, _ color: Color = ink) {
+        c.fill(glyph(code, x, y, scale), with: .color(color))
+      }
+      let count = min(per, s.bars - first)
+      let end = 70 + Double(count) * w
+      guard count > 0 else { return }
+      let notes = local
+      let endY: Double = showTab ? 204 : 92
+      for col in 0..<count {
+        let b = first + col
+        let left = 70 + Double(col) * w
+        let here = e.cursor / s.span == b
+        if here {
+          c.fill(
+            Path(
+              roundedRect: CGRect(x: left + 1, y: 32, width: w - 2, height: endY - 16),
+              cornerRadius: 5), with: .color(teal.opacity(0.055)))
+        }
+        label(String(b + 1), left + 6, 20, 11, here ? teal : ink.opacity(0.52), here)
+        if !notes.contains(where: { $0.t < (b + 1) * s.span && $0.end > b * s.span }) {
+          mark(0xE4E3, left + w / 2 - 6, 62)
+        }
+        line(left + w, 52, left + w, endY)
+        if b == s.bars - 1 {
+          line(left + w - 5, 52, left + w - 5, endY, 1.5)
+          line(left + w, 52, left + w, endY, 3)
+        }
+      }
+      for i in 0...4 {
+        let a = 52 + Double(i) * 10
+        line(0, a, end, a)
+      }
+      line(0, 52, 0, endY)
+      mark(s.instrument == 4 ? 0xE062 : s.guitar ? 0xE052 : 0xE050, 8, s.instrument == 4 ? 62 : 82)
+      if row == 0 {
+        mark(0xE080 + s.beats, 47, 62)
+        mark(0xE084, 47, 82)
+      }
+      if showTab {
+        for i in 0...5 {
+          let a = 144 + Double(i) * 12
+          line(0, a, end, a, 0.75, ink.opacity(0.83))
+        }
+        mark(0xE06D, 13, 174, 1.15)
+      }
+      let at = e.head >= 0 ? e.head : e.cursor
+      if at / s.span >= first && at / s.span < first + count {
+        line(x(at), 34, x(at), endY + 13, 1.45, teal.opacity(0.65))
+        c.fill(
+          Path(ellipseIn: CGRect(x: x(at) - 3, y: 30, width: 6, height: 6)), with: .color(teal))
+      }
+      var groups = [Int: [Note]]()
+      for n in notes where n.d == 2 && n.t >= first * s.span {
+        groups[(n.t / 4) * 10 + n.v, default: []].append(n)
+      }
+      for n in notes {
+        let start = max(n.t, first * s.span)
+        let xx = x(start)
+        let yy = y(n)
+        let color = n.id == e.selected ? teal : (n.confidence ?? 1) < 0.45 ? clay : ink
+        if n.id == e.selected {
+          c.fill(
+            Path(ellipseIn: CGRect(x: xx - 12, y: yy - 12, width: 24, height: 24)),
+            with: .color(teal.opacity(0.16)))
+        }
+        if yy <= 42 || yy >= 102 {
+          for a in stride(from: yy < 52 ? 42.0 : 102.0, through: yy, by: yy < 52 ? -10 : 10) {
+            line(xx - 10, a, xx + 10, a, 1.1)
+          }
+        }
+        if pitches[n.p % 12].count > 1 { mark(0xE262, xx - 17, yy, 0.84, color) }
+        mark(
+          n.d >= 16 ? 0xE0A2 : n.d >= 8 ? 0xE0A3 : 0xE0A4, xx - (n.d >= 16 ? 8 : 6), yy, 1, color)
+        if [3, 6, 12].contains(n.d) { mark(0xE1E7, xx + 9, yy - 2, 0.92, color) }
+        let down = n.v % 2 == 0
+        let sign: Double = down ? 1 : -1
+        let stem = xx - sign * 5.55
+        if n.d < 16 {
+          let pair = (groups[(n.t / 4) * 10 + n.v] ?? []).sorted { $0.t < $1.t }
+          let beamed = n.d == 2 && pair.count == 2 && pair[1].t - pair[0].t == 2
+          let tip = yy + sign * 32
+          line(stem, yy, stem, tip, 1.2, color)
+          if beamed {
+            if n.id == pair[0].id {
+              line(stem, tip, x(pair[1].t) - sign * 5.55, y(pair[1]) + sign * 32, 4.6)
+            }
+          } else if n.d < 4 {
+            mark((down ? 0xE241 : 0xE240) + (n.d == 1 ? 2 : 0), stem, tip, 0.92, color)
+          }
+        }
+        if !n.articulation.isEmpty {
+          mark(
+            n.articulation == "accent" ? 0xE4A0 : n.articulation == "tenuto" ? 0xE4A4 : 0xE4A2,
+            xx - 3, yy - sign * 13, 0.8, color)
+        }
+        if n.end > (start / s.span + 1) * s.span {
+          var tie = Path()
+          tie.move(to: CGPoint(x: xx + 5, y: yy + 5))
+          tie.addQuadCurve(
+            to: CGPoint(x: 70 + Double(start / s.span - first + 1) * w, y: yy + 5),
+            control: CGPoint(x: xx + 20, y: yy + 19))
+          c.stroke(tie, with: .color(color), lineWidth: 1.2)
+        }
+        if showTab {
+          let fy = 144 + Double((n.string ?? 1) - 1) * 12
+          c.fill(Path(CGRect(x: xx - 8, y: fy - 6, width: 16, height: 12)), with: .color(paper))
+          label(
+            n.string.map { String(s.fret(n, $0)) } ?? "?", xx, fy, 13,
+            n.string == nil ? clay : color, true)
+        }
+      }
+    }.frame(width: width, height: height).contentShape(Rectangle()).onTapGesture { click($0) }
+  }
+}
+
+struct Manuscript: View {
+  @ObservedObject var e: Editor
+  var body: some View {
+    GeometryReader { geo in
+      let w = max(610, min(1120, (geo.size.width - 46) / e.zoom - 96))
+      let per = w > 990 ? 4 : w > 715 ? 3 : 2
+      let rows = (e.score.bars + per - 1) / per
+      let h = Double(rows) * (e.score.guitar && e.tab ? 238 : 162) + 198
+      ScrollViewReader { proxy in
+        ScrollView([.vertical, .horizontal]) {
+          VStack(spacing: 0) {
+            Text(e.score.title).font(.custom("Baskerville", size: 38)).lineLimit(1).padding(
+              .top, 40)
+            Text(e.score.composer).font(.custom("Baskerville-Italic", size: 18)).frame(height: 26)
+            HStack {
+              Text(instruments[e.score.instrument]).font(.custom("Baskerville-Italic", size: 17))
+              Spacer()
+              Text("♩ = \(e.score.bpm)").font(.custom("Baskerville", size: 17))
+            }.padding(.top, 13)
+            LazyVStack(spacing: 0) {
+              ForEach(0..<rows, id: \.self) { row in Staff(e: e, row: row, width: w).id(row) }
+            }
+            Spacer(minLength: 20)
+          }.foregroundStyle(ink).frame(width: w, height: h, alignment: .top).padding(
+            .horizontal, 48
+          )
+          .background(paper).shadow(color: .black.opacity(0.13), radius: 6, y: 2)
+          .scaleEffect(e.zoom, anchor: .topLeading).frame(
+            width: (w + 96) * e.zoom, height: h * e.zoom, alignment: .topLeading
+          )
+          .padding(21).frame(minWidth: geo.size.width)
+        }.onChange(of: (e.head >= 0 ? e.head : e.cursor) / e.score.span / per) { _, r in
+          proxy.scrollTo(r)
+        }
+      }
+    }.background(Color(red: 0.9, green: 0.9, blue: 0.88))
+  }
+}

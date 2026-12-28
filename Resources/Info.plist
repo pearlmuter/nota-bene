@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIdentifier</key><string>studio.notabene.editor</string>
+<key>CFBundleExecutable</key><string>NotaBene</string>
+<key>CFBundleName</key><string>Nota Bene</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Record a sung or played phrase into the local voice clipboard.</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>

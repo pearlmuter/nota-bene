@@ -61,6 +61,10 @@ extension Editor {
 struct Exports: View {
   let e: Editor
   var body: some View {
+    Button("Record Live Mix as WAV…") {
+      if let url = e.target("wav") { e.report { try e.play(from: 0, capture: url) } }
+    }
+    Divider()
     ForEach(["musicxml", "mid", "pdf", "svg", "wav", "flac", "mp3"], id: \.self) { ext in
       Button(ext == "mid" ? "MIDI" : ext == "musicxml" ? "MusicXML" : ext.uppercased()) {
         e.export(ext)
@@ -106,10 +110,12 @@ struct Workspace: View {
         } label: {
           Image(systemName: e.recording ? "stop.circle.fill" : "record.circle").font(
             .system(size: 22)
-          ).foregroundStyle(.red)
+          ).foregroundStyle(.red).frame(width: 26, height: 26)
         }.disabled(e.busy).help("Record a phrase · ⌘R")
-        Stepper("♩ \(e.score.bpm)", value: e.field(\.bpm), in: 20...300).fixedSize()
-          .monospacedDigit()
+        Stepper("♩ \(e.score.bpm)", value: e.field(\.bpm), in: 20...300).fixedSize().frame(
+          width: 78
+        )
+        .monospacedDigit()
         Spacer()
         Button {
           e.save()
@@ -130,45 +136,7 @@ struct Workspace: View {
       Divider()
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          HStack(spacing: 14) {
-            Picker("", selection: $e.writing) {
-              Image(systemName: "cursorarrow").tag(false)
-              Image(systemName: "pencil").tag(true)
-            }.frame(width: 75).help("Select or write · N")
-            Picker(
-              "",
-              selection: Binding(
-                get: { e.note?.d ?? e.duration },
-                set: { value in
-                  e.duration = value
-                  e.modify { $0.d = value }
-                })
-            ) {
-              ForEach([16, 8, 4, 2, 1], id: \.self) { d in
-                Text([16: "𝅝", 8: "𝅗𝅥", 4: "♩", 2: "♪", 1: "𝅘𝅥𝅯"][d]!).tag(d)
-              }
-            }.frame(width: 166).help("Note duration")
-            Divider().frame(height: 18)
-            Text("Voice").font(.callout).foregroundStyle(.secondary)
-            Picker(
-              "",
-              selection: Binding(
-                get: { e.voice },
-                set: {
-                  e.voice = $0
-                  e.selected = nil
-                })
-            ) {
-              ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
-            }.frame(width: 114)
-            Spacer()
-            if e.score.guitar { Toggle("TAB", isOn: $e.tab).toggleStyle(.button) }
-            Button {
-              e.edit { $0.bars += 1 }
-            } label: {
-              Label("Bar", systemImage: "plus")
-            }.help("Append a measure")
-          }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 16).frame(height: 46)
+          EntryToolbar(e: e)
           Divider()
           Manuscript(e: e)
         }
@@ -248,7 +216,14 @@ struct Inspector: View {
         Text(spelling(n.p)).bold()
         Text(percent).font(.caption2)
       }
-    }.foregroundStyle(confidence < 0.45 ? clay : teal)
+    }.foregroundStyle(confidence < 0.45 ? clay : teal).contextMenu {
+      Button("Raise semitone") { e.adjust(n, by: 1) }
+      Button("Lower semitone") { e.adjust(n, by: -1) }
+      Button("Raise octave") { e.adjust(n, by: 12) }
+      Button("Lower octave") { e.adjust(n, by: -12) }
+      Button("Remove from take") { e.adjust(n, by: nil) }
+    }.help("Click to hear source. Secondary click to correct pitch or remove.")
+
   }
   @ViewBuilder var clipboard: some View {
     heading("Voice clipboard")
@@ -304,8 +279,8 @@ struct Inspector: View {
         Text("\(e.clip.count) notes · Click to hear source").font(.caption).foregroundStyle(
           .secondary)
         ScrollView(.horizontal) {
-          HStack {
-            ForEach(Array(e.clip.prefix(256))) { n in clipButton(n) }
+          LazyHStack {
+            ForEach(e.clip) { n in clipButton(n) }
           }.padding(.vertical, 3)
         }
       }
@@ -416,13 +391,103 @@ struct Inspector: View {
     }
     Divider()
     heading("Sound")
+    Toggle("MIDI step entry", isOn: $e.midiEntry).onChange(of: e.midiEntry) { _, on in
+      if on { e.sound.openInput() }
+    }
+    if e.midiEntry {
+      Text("Route your controller to Nota Bene • Step Entry. Each key advances one duration.").font(
+        .caption)
+    }
     Picker("Audio Unit", selection: $e.plugin) {
       Text("Built-in").tag(-1)
       ForEach(e.sound.plugins.indices, id: \.self) { i in Text(e.sound.plugins[i].name).tag(i) }
     }.onChange(of: e.plugin) { _, i in e.sound.select(i) { e.status = $0 } }
     if e.plugin >= 0 { Button("Open instrument") { e.sound.showEditor() } }
     Text(
-      "Live playback also sends MIDI 2.0 to the Nota Bene virtual source. Audio exports use MuseScore 4."
+      "Live playback also sends MIDI 2.0 to the Nota Bene virtual source. Record Live Mix captures this instrument. Other audio exports use MuseScore 4."
     ).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+struct EntryToolbar: View {
+  @ObservedObject var e: Editor
+
+  private func segment<Content: View>(
+    _ selected: Bool, _ name: String, width: CGFloat = 33,
+    action: @escaping () -> Void, @ViewBuilder label: () -> Content
+  ) -> some View {
+    Button(action: action) {
+      label()
+        .foregroundStyle(selected ? Color.white : ink)
+        .frame(width: width, height: 27)
+        .background(selected ? teal : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(name)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .help(name)
+  }
+
+  private func strip<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    HStack(spacing: 0, content: content)
+      .padding(2)
+      .background(ink.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
+      .fixedSize()
+  }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      strip {
+        segment(!e.writing, "Select · N") {
+          e.writing = false
+        } label: {
+          Image(systemName: "cursorarrow")
+        }
+        segment(e.writing, "Write · N") {
+          e.writing = true
+        } label: {
+          Image(systemName: "pencil")
+        }
+      }
+      strip {
+        ForEach(0..<5, id: \.self) { i in
+          let d = [16, 8, 4, 2, 1][i]
+          let title = ["Whole note", "Half note", "Quarter note", "Eighth note", "Sixteenth note"][
+            i]
+          segment((e.note?.d ?? e.duration) == d, title, width: 36) {
+            e.duration = d
+            if e.note?.d != d { e.modify { $0.d = d } }
+          } label: {
+            DurationIcon(index: i)
+          }
+        }
+      }
+      Divider().frame(height: 18)
+      Text("Voice").font(.callout).foregroundStyle(.secondary).fixedSize()
+      strip {
+        ForEach(1...4, id: \.self) { v in
+          segment(e.voice == v, "Voice " + String(v), width: 27) {
+            e.voice = v
+            e.selected = nil
+          } label: {
+            Text(String(v)).font(.system(size: 12, weight: .medium))
+          }
+        }
+      }
+      Spacer(minLength: 0)
+      if e.score.guitar {
+        segment(e.tab, "Show tablature", width: 42) {
+          e.tab.toggle()
+        } label: {
+          Text("TAB").font(.system(size: 11, weight: .semibold))
+        }
+      }
+      Button {
+        e.edit { $0.bars += 1 }
+      } label: {
+        Label("Bar", systemImage: "plus")
+      }.help("Append a measure").fixedSize()
+    }.padding(.horizontal, 16).frame(height: 46).transaction { $0.animation = nil }
   }
 }

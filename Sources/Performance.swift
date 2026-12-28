@@ -10,6 +10,31 @@ final class Performance {
   private var instrument = -1
   private var generation = 0
   private var midi = MIDIClientRef()
+  private var input = MIDIEndpointRef()
+  private var capturing = false
+  func openInput() {
+    guard input == 0 else { return }
+    if midi == 0 {
+      guard MIDIClientCreateWithBlock("Nota Bene" as CFString, &midi, nil) == 0 else { return }
+      MIDISourceCreateWithProtocol(midi, "Nota Bene • Performance" as CFString, ._2_0, &output)
+    }
+    MIDIDestinationCreateWithProtocol(midi, "Nota Bene • Step Entry" as CFString, ._2_0, &input) {
+      list, _ in
+      MIDIEventListForEachEvent(
+        list,
+        { _, _, event in
+          guard event.type.rawValue == 4, event.channelVoice2.status.rawValue == 9 else { return }
+          let key = Int(event.channelVoice2.note.number)
+          let velocity = Int(event.channelVoice2.note.velocity)
+          guard velocity > 0, (21...108).contains(key) else { return }
+          DispatchQueue.main.async {
+            guard studio.midiEntry, !studio.playing, !studio.recording else { return }
+            studio.enter(key, velocity: max(1, velocity * 127 / 65535))
+            studio.go(studio.cursor + studio.duration)
+          }
+        }, nil)
+    }
+  }
   private var output = MIDIEndpointRef()
   private var editor: NSWindow?
   lazy var plugins = AVAudioUnitComponentManager.shared().components(
@@ -106,13 +131,31 @@ final class Performance {
   }
   private var sounding = [UUID: Note]()
   func stop() {
+    if capturing {
+      engine.mainMixerNode.removeTap(onBus: 0)
+      capturing = false
+    }
     generation += 1
     for n in sounding.values { send(n, false) }
     sounding.removeAll()
   }
-  func play(_ notes: [Note], score: Score, from: Int) throws {
+  func play(_ notes: [Note], score: Score, from: Int, capture: URL? = nil) throws {
     stop()
     try prepare(score.instrument)
+    if let capture {
+      let mixer = engine.mainMixerNode
+      let format = mixer.outputFormat(forBus: 0)
+      let file = try AVAudioFile(forWriting: capture, settings: format.settings)
+      mixer.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        do { try file.write(from: buffer) } catch {
+          DispatchQueue.main.async {
+            studio.stop()
+            studio.status = error.localizedDescription
+          }
+        }
+      }
+      capturing = true
+    }
     let token = generation
     let now = DispatchTime.now()
     for n in notes where n.end > from {

@@ -29,6 +29,23 @@ struct Staff: View {
   var first: Int { row * per }
   var w: Double { (width - 70) / Double(per) }
   var local: [Note] { s.notes.filter { $0.t < (first + per) * s.span && $0.end > first * s.span } }
+  // Split at the barline and at representable durations. Keep a shared ID for editing.
+  var segments: [Note] {
+    var pieces = [Note]()
+    for original in local {
+      var pos = max(original.t, first * s.span)
+      while pos < min(original.end, (first + per) * s.span) {
+        var n = original
+        let available = min(original.end - pos, s.span - pos % s.span)
+        n.t = pos
+        n.d = [16, 12, 8, 6, 4, 3, 2, 1].first { $0 <= available }!
+        if pos != original.t { n.articulation = "" }
+        pieces.append(n)
+        pos += n.d
+      }
+    }
+    return pieces
+  }
   func x(_ t: Int) -> Double {
     let b = t / s.span - first
     return 70 + Double(b) * w + 20 + Double(t % s.span) / Double(s.span) * (w - 27)
@@ -42,7 +59,7 @@ struct Staff: View {
     let t = b * s.span + min(s.span - 1, max(0, Int(rel.rounded())))
     let isTab = showTab && point.y > 126
     let string = min(6, max(1, Int(((point.y - 144) / 12).rounded()) + 1))
-    let hit = local.min { a, b in
+    let hit = segments.min { a, b in
       func dist(_ n: Note) -> Double {
         hypot(x(n.t) - point.x, (isTab ? 144 + Double((n.string ?? 0) - 1) * 12 : y(n)) - point.y)
       }
@@ -51,7 +68,7 @@ struct Staff: View {
     if let hit, abs(x(hit.t) - point.x) < 10,
       isTab ? hit.string == string : abs(y(hit) - point.y) < 8
     {
-      e.choose(hit)
+      if let original = local.first(where: { $0.id == hit.id }) { e.choose(original) }
       return
     }
     e.go(t)
@@ -90,7 +107,8 @@ struct Staff: View {
       let count = min(per, s.bars - first)
       let end = 70 + Double(count) * w
       guard count > 0 else { return }
-      let notes = local
+      let notes = segments
+      let ends = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0.end) })
       let endY: Double = showTab ? 204 : 92
       for col in 0..<count {
         let b = first + col
@@ -179,12 +197,12 @@ struct Staff: View {
             n.articulation == "accent" ? 0xE4A0 : n.articulation == "tenuto" ? 0xE4A4 : 0xE4A2,
             xx - 3, yy - sign * 13, 0.8, color)
         }
-        if n.end > (start / s.span + 1) * s.span {
+        if n.end < (ends[n.id] ?? n.end) {
           var tie = Path()
           tie.move(to: CGPoint(x: xx + 5, y: yy + 5))
           tie.addQuadCurve(
-            to: CGPoint(x: 70 + Double(start / s.span - first + 1) * w, y: yy + 5),
-            control: CGPoint(x: xx + 20, y: yy + 19))
+            to: CGPoint(x: min(end, x(n.end) - 6), y: yy + 5),
+            control: CGPoint(x: (xx + min(end, x(n.end))) / 2, y: yy + 19))
           c.stroke(tie, with: .color(color), lineWidth: 1.2)
         }
         if showTab {
@@ -235,5 +253,14 @@ struct Manuscript: View {
         }
       }
     }.background(Color(red: 0.9, green: 0.9, blue: 0.88))
+  }
+}
+
+struct DurationIcon: View {
+  let index: Int
+  var body: some View {
+    let path = glyph([0xE1D2, 0xE1D3, 0xE1D5, 0xE1D7, 0xE1D9][index], 0, 0, 0.47)
+    let bounds = path.boundingRect
+    path.offsetBy(dx: 10 - bounds.midX, dy: 11 - bounds.midY).fill().frame(width: 20, height: 22)
   }
 }

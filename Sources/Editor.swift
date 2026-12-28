@@ -32,6 +32,7 @@ final class Editor: ObservableObject {
   @Published var plugin = -1
   @Published var file: URL?
   @Published var media: URL?
+  @Published var midiEntry = false
   @Published var solo = false
   @Published var shareAudio = false
   @Published var bridgeOn = true
@@ -119,14 +120,14 @@ final class Editor: ObservableObject {
     voice = n.v
     selected = n.id
     if let time = n.source, path(n) == media?.path { seek(time) }
-    if !playing { audition([n], from: n.t) }
+    if !playing && !midiEntry { audition([n], from: n.t) }
   }
   func remove() {
     guard let selected else { return }
     edit { $0.notes.removeAll { $0.id == selected } }
   }
-  func enter(_ pitch: Int) {
-    let n = Note(t: cursor, p: pitch, d: duration, v: voice)
+  func enter(_ pitch: Int, velocity: Int = 80) {
+    let n = Note(t: cursor, p: pitch, d: duration, v: voice, velocity: velocity)
     if let old = score.notes.first(where: { $0.t == n.t && $0.p == n.p && $0.v == voice }) {
       choose(old)
       return
@@ -181,17 +182,21 @@ final class Editor: ObservableObject {
   func audition(_ notes: [Note], from: Int = 0) {
     report { try sound.play(notes, score: score, from: from) }
   }
-  func play(from: Int) throws {
+  func play(from: Int, capture: URL? = nil) throws {
     stop()
     let notes = score.notes.filter { (!solo || $0.v == voice) && $0.end > from }
     guard let end = notes.map(\.end).max() else { throw Problem("No notes to play from here.") }
-    try sound.play(notes, score: score, from: from)
+    try sound.play(notes, score: score, from: from, capture: capture)
+    if capture != nil { status = "Recording live mix • Stop to finish early" }
     playing = true
     let begin = ProcessInfo.processInfo.systemUptime
     clock = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
       guard let self else { return }
       self.head = from + Int((ProcessInfo.processInfo.systemUptime - begin) / self.score.seconds)
-      if self.head > end + 4 { self.stop() }
+      if self.head > end + (capture == nil ? 4 : Int(3 / self.score.seconds)) {
+        self.stop()
+        if let capture { self.status = "Recorded " + capture.lastPathComponent }
+      }
     }
   }
   func seek(_ seconds: Double) {
@@ -246,6 +251,11 @@ final class Editor: ObservableObject {
       load(url)
       analyze()
     }
+  }
+  func adjust(_ n: Note, by delta: Int?) {
+    guard let i = raw.firstIndex(where: { $0.time == n.source && $0.p == n.p }) else { return }
+    if let delta { raw[i].p = max(21, min(108, n.p + delta)) } else { raw.remove(at: i) }
+    requantize()
   }
   func requantize() {
     clip = quantize(raw, seconds: score.seconds, grid: grid, mono: mono)

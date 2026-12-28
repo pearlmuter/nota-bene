@@ -36,6 +36,14 @@ import SwiftUI
             "r", modifiers: [.command])
           Button("Delete Selected Note") { studio.remove() }.keyboardShortcut(
             .delete, modifiers: [])
+          ForEach(["c", "d", "e", "f", "g", "a", "b"], id: \.self) { letter in
+            Button("Enter " + letter.uppercased()) { studio.letter(letter) }.keyboardShortcut(
+              KeyEquivalent(Character(letter)), modifiers: [])
+          }
+          Button("Copy Bar in Voice") { studio.copyBar() }.keyboardShortcut(
+            "c", modifiers: [.command, .shift])
+          Button("Paste Bar in Voice") { studio.report { try studio.pasteBar() } }.keyboardShortcut(
+            "v", modifiers: [.command, .shift])
           Button("Append Measure") { studio.edit { $0.bars += 1 } }.keyboardShortcut("b")
           Button("Increase Pitch") { studio.modify { $0.p += 1 } }.keyboardShortcut(
             .upArrow, modifiers: [])
@@ -136,9 +144,11 @@ struct Workspace: View {
       Divider()
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          EntryToolbar(e: e)
+          PartStrip(e: e)
           Divider()
-          Manuscript(e: e)
+          EntryToolbar(e: e).disabled(e.proof != nil)
+          Divider()
+          if let url = e.proof { Pages(url: url) } else { Manuscript(e: e) }
         }
         if sidebar {
           Divider()
@@ -172,12 +182,15 @@ struct Workspace: View {
 struct Inspector: View {
   @ObservedObject var e: Editor
   @State var replace = false
+  @State var neckReview = false
   var body: some View {
     VStack(spacing: 0) {
       Picker("", selection: $e.panel) {
         Text("Clip").tag(0)
         Text("Note").tag(1)
         Text("Score").tag(2)
+        Text("Mix").tag(3)
+        Text("AI").tag(4)
       }.pickerStyle(.segmented).labelsHidden().padding(12)
       Divider()
       ScrollView {
@@ -185,9 +198,13 @@ struct Inspector: View {
           if e.panel == 0 { clipboard }
           if e.panel == 1 { properties }
           if e.panel == 2 { settings }
+          if e.panel == 3 { Mixer(e: e) }
+          if e.panel == 4 { ReviewPanel(e: e, ai: e.assistant) }
         }.padding(17).frame(maxWidth: .infinity, alignment: .leading)
       }
-    }.background(Color(white: 0.98))
+    }.background(Color(white: 0.98)).onChange(of: e.revision) { _, _ in replace = false }.onChange(
+      of: e.take
+    ) { _, _ in replace = false }
   }
   func heading(_ text: String) -> some View { Text(text).font(.custom("Baskerville", size: 24)) }
   var destination: some View {
@@ -197,7 +214,7 @@ struct Inspector: View {
         value: Binding(get: { e.bar }, set: { e.go(($0 - 1) * e.score.span) }), in: 1...e.score.bars
       )
       Stepper(
-        "Beat \(String(format:"%g",Double(e.cursor%e.score.span)/4+1))",
+        "Beat \(String(format:"%g",Double(e.cursor%e.score.span)*Double(e.score.meterUnit)/16+1))",
         value: Binding(get: { e.cursor }, set: { e.go($0) }), in: 0...(e.score.length - 1))
       Picker("Voice", selection: $e.voice) {
         ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
@@ -242,15 +259,36 @@ struct Inspector: View {
         Label("Import", systemImage: "folder").frame(maxWidth: .infinity)
       }.disabled(e.recording)
     }.controlSize(.large).disabled(e.busy)
-    Picker("", selection: $e.mono) {
+    if !e.takes.isEmpty {
+      Menu("Recent takes") {
+        ForEach(e.takes) { saved in
+          Button(
+            saved.url.lastPathComponent + " · " + String(Int(saved.start)) + " s · "
+              + String(saved.notes.count) + " notes"
+          ) { e.restore(saved) }
+        }
+        Divider()
+        Button("Clear list") { e.takes = [] }
+      }.disabled(e.busy || e.recording)
+    }
+    Picker(
+      "",
+      selection: Binding(
+        get: { e.mono },
+        set: { mode in
+          guard e.mono != mode else { return }
+          e.mono = mode
+          if e.media != nil && !e.busy { e.analyze() }
+        })
+    ) {
       Text("Melody").tag(true)
       Text("Polyphonic").tag(false)
-    }.pickerStyle(.segmented).labelsHidden().disabled(e.busy).onChange(of: e.mono) { _, _ in
-      if e.media != nil && !e.busy { e.analyze() }
-    }
+    }.pickerStyle(.segmented).labelsHidden().disabled(e.busy || e.recording)
+    ClipOptions(e: e)
     if let url = e.media {
       Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).font(.caption)
       VideoPlayer(player: e.player).frame(height: 138).clipShape(RoundedRectangle(cornerRadius: 7))
+      ClipTransport(e: e)
       HStack {
         TextField("From", value: $e.start, format: .number)
         Text("for")
@@ -258,7 +296,23 @@ struct Inspector: View {
         Text("sec")
         Button("Analyze") { e.analyze() }.disabled(e.busy)
       }.help("Start and length in seconds. Up to 10 minutes per pass.")
-      if e.busy { ProgressView("Transcribing…").controlSize(.small) }
+      if e.busy {
+        HStack {
+          ProgressView("Transcribing…").controlSize(.small)
+          Spacer()
+          Button("Cancel") {
+            e.cancelAnalysis()
+            e.status = "Analysis cancelled"
+          }
+        }
+      }
+      if !e.instruction.isEmpty { Text(e.instruction).font(.headline).foregroundStyle(teal) }
+      if !e.cueWarning.isEmpty {
+        Text(e.cueWarning).foregroundStyle(clay).fixedSize(horizontal: false, vertical: true)
+      }
+      if let tempo = e.tempoHint, tempo != e.score.bpm {
+        Button("Use estimated tempo · " + String(tempo) + " BPM") { e.edit { $0.bpm = tempo } }
+      }
       if !e.clip.isEmpty {
         HStack {
           Button {
@@ -267,12 +321,44 @@ struct Inspector: View {
           } label: {
             Label("Listen", systemImage: "play.fill")
           }
-          Picker("Grid", selection: $e.grid) {
+          Picker(
+            "Grid",
+            selection: Binding(
+              get: { e.grid },
+              set: {
+                e.grid = $0
+                e.requantize()
+              })
+          ) {
             Text("1/4").tag(4)
             Text("1/8").tag(2)
             Text("1/16").tag(1)
-          }.onChange(of: e.grid) { _, _ in e.requantize() }
+          }
         }
+        if e.score.guitar
+          && ["mov", "mp4", "m4v", "webm", "mkv"].contains(url.pathExtension.lowercased())
+        {
+          Button("Check guitar positions…") { neckReview = true }.sheet(isPresented: $neckReview) {
+            NeckReview(e: e)
+          }
+        }
+        if !e.originalTake.isEmpty {
+          Button("Restore detected take") {
+            e.clip = e.originalTake
+            e.originalTake = []
+            e.take = UUID()
+          }
+        }
+        Toggle(
+          "Keep recorded timing",
+          isOn: Binding(
+            get: { e.sourceTiming },
+            set: {
+              e.sourceTiming = $0
+              e.requantize()
+            })
+        ).help("Keep deviations from the grid for playback and MIDI only.")
+        Toggle("Preview on staff", isOn: $e.previewClip)
         Toggle("Share clip audio over MCP", isOn: $e.shareAudio).help(
           "Allow audio requests up to 12 seconds at a time from the analyzed range. Resets on each analysis."
         )
@@ -289,7 +375,11 @@ struct Inspector: View {
     Text("Insert at").font(.headline)
     destination
     if !e.clip.isEmpty {
-      Toggle("Replace overlapping notes", isOn: $replace)
+      let conflicts = e.clipConflicts
+      if conflicts > 0 {
+        Toggle("Replace " + String(conflicts) + " overlapping notes", isOn: $replace)
+          .foregroundStyle(clay)
+      }
       Button {
         e.report {
           try e.place(replace)
@@ -308,6 +398,15 @@ struct Inspector: View {
   @ViewBuilder var properties: some View {
     if let n = e.note {
       heading(spelling(n.p))
+      if e.score.piano {
+        Picker(
+          "Staff",
+          selection: Binding(get: { n.stave }, set: { staff in e.modify { $0.staff = staff } })
+        ) {
+          Text("Treble").tag(1)
+          Text("Bass").tag(2)
+        }
+      }
       Text(e.location).foregroundStyle(.secondary)
       Stepper(
         "MIDI key \(n.p)", value: Binding(get: { n.p }, set: { p in e.modify { $0.p = p } }),
@@ -339,7 +438,14 @@ struct Inspector: View {
       heading("Performance")
       Stepper(
         "Velocity   \(n.velocity)",
-        value: Binding(get: { n.velocity }, set: { v in e.modify { $0.velocity = v } }), in: 1...127
+        value: Binding(
+          get: { n.velocity },
+          set: { v in
+            e.modify {
+              $0.velocity = v
+              $0.velocity16 = nil
+            }
+          }), in: 1...127
       )
       Stepper(
         "Timing   \(n.offset) ms",
@@ -353,6 +459,26 @@ struct Inspector: View {
           Text($0.isEmpty ? "Normal" : $0.capitalized).tag($0)
         }
       }
+      if e.score.guitar {
+        Picker(
+          "Technique",
+          selection: Binding(
+            get: { n.technique ?? "" }, set: { v in e.modify { $0.technique = v } })
+        ) {
+          ForEach(["", "hammer-on", "pull-off", "slide", "harmonic", "let-ring"], id: \.self) { t in
+            Text(t.isEmpty ? "Normal" : t.capitalized).tag(t)
+          }
+        }
+      }
+      Picker(
+        "Finger",
+        selection: Binding(
+          get: { n.finger ?? -1 }, set: { v in e.modify { $0.finger = v < 0 ? nil : v } })
+      ) {
+        Text("Unmarked").tag(-1)
+        ForEach(0...5, id: \.self) { v in Text(String(v)).tag(v) }
+      }
+      pressureControl(n)
       if let t = n.source { Button("Listen at \(t,specifier:"%.2f") s") { e.listen(n) } }
       Button("Delete note", role: .destructive) { e.remove() }
     } else {
@@ -374,7 +500,41 @@ struct Inspector: View {
     Picker("Instrument", selection: e.field(\.instrument)) {
       ForEach(instruments.indices, id: \.self) { i in Text(instruments[i]).tag(i) }
     }
-    Stepper("Meter   \(e.score.beats)/4", value: e.field(\.beats), in: 2...7)
+    Picker(
+      "Key · bar \(e.bar)",
+      selection: Binding(
+        get: { e.score.key(e.bar - 1) },
+        set: { v in
+          e.edit { s in
+            if e.bar == 1 {
+              s.fifths = v
+            } else {
+              var changes = s.keyChanges ?? [:]
+              changes[String(e.bar - 1)] = v
+              s.keyChanges = changes
+            }
+          }
+        })
+    ) {
+      ForEach(-7...7, id: \.self) { k in
+        Text(
+          [
+            "C♭ / A♭m", "G♭ / E♭m", "D♭ / B♭m", "A♭ / Fm", "E♭ / Cm", "B♭ / Gm", "F / Dm", "C / Am",
+            "G / Em", "D / Bm", "A / F♯m", "E / C♯m", "B / G♯m", "F♯ / D♯m", "C♯ / A♯m",
+          ][k + 7]
+        ).tag(k)
+      }
+    }
+    HStack {
+      Stepper("Meter   \(e.score.beats)", value: e.field(\.beats), in: 1...12)
+      Picker(
+        "",
+        selection: Binding(get: { e.score.meterUnit }, set: { v in e.edit { $0.denominator = v } })
+      ) {
+        Text("/ 4").tag(4)
+        Text("/ 8").tag(8)
+      }.labelsHidden().frame(width: 70)
+    }
     Stepper("Measures   \(e.score.bars)", value: e.field(\.bars), in: 1...2048)
     if e.score.guitar {
       Divider()
@@ -398,11 +558,16 @@ struct Inspector: View {
       Text("Route your controller to Nota Bene • Step Entry. Each key advances one duration.").font(
         .caption)
     }
-    Picker("Audio Unit", selection: $e.plugin) {
+    Picker(
+      "Audio Unit",
+      selection: Binding(get: { e.plugins[e.score.index] ?? -1 }, set: { e.selectPlugin($0) })
+    ) {
       Text("Built-in").tag(-1)
       ForEach(e.sound.plugins.indices, id: \.self) { i in Text(e.sound.plugins[i].name).tag(i) }
-    }.onChange(of: e.plugin) { _, i in e.sound.select(i) { e.status = $0 } }
-    if e.plugin >= 0 { Button("Open instrument") { e.sound.showEditor() } }
+    }
+    if (e.plugins[e.score.index] ?? -1) >= 0 {
+      Button("Open instrument") { e.sound.showEditor(e.score.index) }
+    }
     Text(
       "Live playback also sends MIDI 2.0 to the Nota Bene virtual source. Record Live Mix captures this instrument. Other audio exports use MuseScore 4."
     ).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

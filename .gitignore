@@ -16,3 +16,4 @@
 !/Tests/*.swift
 !/Tests/*.py
 !/Resources/Icon.png
+!/Tests/run.sh

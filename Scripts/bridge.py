@@ -25,6 +25,13 @@ def tool(name, description, required=(), **fields):
 
 target = dict(bar=integer, beat={"type": "number"}, voice=integer)
 edit = dict(revision=string, preview=boolean, replace=boolean, **target)
+tool("parts_list", "List instruments and mix settings. Part numbers start at 1.")
+tool("part_select", "Focus an existing part for score reads and writes.", ["part"], part=integer)
+tool("part_add", "Append and focus a new part. Give an exact name from parts_list.", ["revision","instrument"],revision=string,instrument=string)
+tool("mix_set", "Edit the focused part's mix or global hall and phrasing. Level 0–120, pan -100–100, hall and phrasing 0–100.", ["revision"],revision=string,volume=integer,pan=integer,mute=boolean,solo=boolean,room=integer,expression=integer)
+tool("note_edit", "Correct one selected-part note by ID from score_read. t is absolute. Set remove=true to delete. Undoable.", ["revision","id"], revision=string,id=string,t=integer,p=integer,d=integer,v=integer,velocity=integer,string=integer,finger=integer,offset=integer,articulation=string,technique=string,remove=boolean)
+tool("clip_adjust", "Correct a detected note by ID. Supply semitones or set remove true. Returns a fresh take ID.",["take","id"],take=string,id=string,semitones=integer,remove=boolean)
+tool("clip_analyze","Reanalyze the open local source. Explicit start and length in seconds. Poll clip_read until busy is false. Model mono, pitch or poly. Stem mix, backing, vocals, bass or other.",["start","length","model"],start={"type":"number"},length={"type":"number"},model=string,stem=string,cue=boolean,voices=integer)
 tool("score_read", "Read 1 to 16 bars from the active score. t = absolute sixteenths from zero, d = sixteenths, p = sounding MIDI key, v = voice. Bar, beat and voice are 1-based.", bar=integer, count=integer)
 tool("clip_read", "Read local clipboard notes with timestamps and confidence. Default 64 notes.", offset=integer, count=integer)
 tool("clip_place", "Place latest take. Preview by default. To commit set preview false. replace true deletes intersecting notes in that voice. Defaults to current selection.", ["revision","take"], take=string, **edit)

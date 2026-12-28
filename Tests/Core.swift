@@ -21,6 +21,21 @@ import Foundation
         Detection(p: 72, time: 1.5, duration: 0.5, confidence: 0.8),
       ], seconds: 0.125, grid: 2, mono: true)
     precondition(clip.map(\.t) == [0, 4] && clip.map(\.d) == [4, 4])
+    let chord = [Note(t: 0, p: 64, d: 2), Note(t: 0, p: 40, d: 8), Note(t: 2, p: 62, d: 2)]
+    let split = allocateVoices(chord, count: 2)
+    precondition(split.map(\.v) == [1, 2, 1])
+    var piano = Score(instrument: 1)
+    piano.denominator = 8
+    piano.beats = 6
+    piano.fifths = -2
+    piano.keyChanges = ["2": 1]
+    piano.notes = [Note(t: 0, p: 58, d: 6, staff: 2), Note(t: 10, p: 64, d: 6, staff: 1)]
+    precondition(piano.span == 12 && piano.key(1) == -2 && piano.key(3) == 1)
+    let grand = piano.musicXML(tab: false)
+    precondition(
+      grand.contains("<alter>-1</alter>") && grand.contains("<beat-type>8</beat-type>")
+        && grand.contains("<dot/>"))
+    try piano.validate()
     print("Score, validation, positioning, clip, MusicXML and MIDI passed")
   }
 }

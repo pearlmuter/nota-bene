@@ -30,12 +30,20 @@ def predict(samples):
     return np.concatenate(chunks, axis=1)[:, :len(samples)//HOP]
 
 
-def detect(path, start, length, mono):
+def decode(path, start, length, stereo=False):
     ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
     data = subprocess.check_output([ffmpeg, "-v", "error", "-nostdin", "-ss", str(start),
                                     "-i", str(Path(path).resolve()), "-t", str(length), "-vn",
-                                    "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"])
+                                    "-ar", str(44100 if stereo else RATE), "-ac", "2" if stereo else "1", "-f", "f32le", "-"])
     samples = np.frombuffer(data, dtype=np.float32)
+    return samples.reshape(-1, 2).T if stereo else samples
+
+
+def detect(path, start, length, mono):
+    return detect_samples(decode(path, start, length), start, mono)
+
+
+def detect_samples(samples, start, mono):
     if len(samples) < RATE / 12:
         return []
     frames, onsets = predict(samples)

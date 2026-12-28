@@ -37,25 +37,123 @@ extension Editor {
     let s = score
     let b = a["bar"] as? Int ?? bar
     let v = a["voice"] as? Int ?? voice
-    let beat = a["beat"] as? Double ?? (a["bar"] == nil ? Double(cursor % s.span) / 4 + 1 : 1)
+    let beatLength = Double(16 / s.meterUnit)
+    let beat =
+      a["beat"] as? Double ?? (a["bar"] == nil ? Double(cursor % s.span) / beatLength + 1 : 1)
     guard (1...s.bars).contains(b), (1...4).contains(v), beat >= 1, beat < Double(s.beats + 1),
-      (beat * 4).rounded() == beat * 4
+      (beat * beatLength).rounded() == beat * beatLength
     else { throw Problem("Invalid bar, beat or voice") }
-    let t = (b - 1) * s.span + Int((beat - 1) * 4)
+    let t = (b - 1) * s.span + Int((beat - 1) * beatLength)
     var response: Fields = [:]
     switch name {
+    case "parts_list":
+      response["instruments"] = instruments
+      response["parts"] = s.parts.enumerated().map { i, part -> Fields in
+        [
+          "part": i + 1, "instrument": instruments[part.instrument], "notes": part.notes.count,
+          "volume": part.mix.volume, "pan": part.mix.pan, "mute": part.mix.mute,
+          "solo": part.mix.solo,
+        ]
+      }
+    case "part_select":
+      guard let index = a["part"] as? Int, (1...s.parts.count).contains(index) else {
+        throw Problem("Unknown part")
+      }
+      try focus(index - 1)
+    case "part_add":
+      guard a["revision"] as? String == revision.uuidString else { throw stale }
+      guard let label = a["instrument"] as? String, let index = instruments.firstIndex(of: label)
+      else { throw Problem("Unknown instrument") }
+      try addPart(index)
+    case "mix_set":
+      guard a["revision"] as? String == revision.uuidString else { throw stale }
+      var draft = s
+      var level = s.mix ?? Mix()
+      level.volume = a["volume"] as? Int ?? level.volume
+      level.pan = a["pan"] as? Int ?? level.pan
+      level.mute = a["mute"] as? Bool ?? level.mute
+      level.solo = a["solo"] as? Bool ?? level.solo
+      draft.mix = level
+      if let value = a["room"] as? Int { draft.room = value }
+      if let value = a["expression"] as? Int { draft.expression = value }
+      try apply(draft)
+    case "note_edit":
+      guard a["revision"] as? String == revision.uuidString else { throw stale }
+      guard let i = s.notes.firstIndex(where: { $0.id.uuidString == a["id"] as? String }) else {
+        throw Problem("Unknown note")
+      }
+      var draft = s
+      if a["remove"] as? Bool == true {
+        draft.notes.remove(at: i)
+      } else {
+        var n = s.notes[i]
+        n.t = a["t"] as? Int ?? n.t
+        n.d = a["d"] as? Int ?? n.d
+        n.p = a["p"] as? Int ?? n.p
+        if let velocity = a["velocity"] as? Int {
+          n.velocity = velocity
+          n.velocity16 = nil
+        }
+        n.v = a["v"] as? Int ?? n.v
+        n.offset = a["offset"] as? Int ?? n.offset
+        n.articulation = a["articulation"] as? String ?? n.articulation
+        if let f = a["finger"] as? Int { n.finger = f }
+        if let technique = a["technique"] as? String { n.technique = technique }
+        if let string = a["string"] as? Int { n.string = string }
+        draft.notes[i] = n
+        try draft.validate()
+        draft.finger()
+        if let string = a["string"] as? Int, draft.notes[i].string != string {
+          throw Problem("That string is unavailable.")
+        }
+      }
+      try apply(draft)
+    case "clip_adjust":
+      guard a["take"] as? String == take.uuidString else { throw stale }
+      guard let n = clip.first(where: { $0.id.uuidString == a["id"] as? String }) else {
+        throw Problem("Unknown clip note")
+      }
+      if a["remove"] as? Bool == true {
+        adjust(n, by: nil)
+      } else if let delta = a["semitones"] as? Int, (-48...48).contains(delta) {
+        adjust(n, by: delta)
+      } else {
+        throw Problem("Specify semitones or remove")
+      }
+      response["take"] = take.uuidString
+    case "clip_analyze":
+      guard media != nil, !busy, !recording, let from = a["start"] as? Double,
+        (0...86400).contains(from),
+        let len = a["length"] as? Double, (1...600).contains(len),
+        let model = a["model"] as? String, ["mono", "pitch", "poly"].contains(model)
+      else { throw Problem("Load media and check range and model.") }
+      let requested = a["stem"] as? String ?? "mix"
+      guard ["mix", "backing", "vocals", "bass", "other"].contains(requested),
+        requested == "mix" || len <= 120
+      else { throw Problem("Check stem and range (120 seconds max for stems).") }
+      stem = requested
+      start = from
+      length = len
+      cue = a["cue"] as? Bool ?? false
+      split = max(1, min(4, a["voices"] as? Int ?? 1))
+      mono = model != "poly"
+      pitchTrack = model == "pitch"
+      analyze()
+      response["busy"] = true
     case "score_read":
       let from = (b - 1) * s.span
       let to = from + min(16, max(1, a["count"] as? Int ?? 1)) * s.span
       response = [
-        "title": s.title, "bars": s.bars, "beats": s.beats, "bpm": s.bpm,
+        "title": s.title, "bars": s.bars, "beats": s.beats, "beatUnit": s.meterUnit,
+        "fifths": s.key(b - 1), "bpm": s.bpm,
         "instrument": instruments[s.instrument], "tuning": s.tuning, "capo": s.capo,
         "notes": try pack(s.notes.filter { $0.t < to && $0.end > from }),
       ]
     case "clip_read":
       response = [
         "take": take.uuidString, "busy": busy, "audioAllowed": shareAudio, "start": analyzedStart,
-        "length": analyzedLength, "count": clip.count,
+        "length": analyzedLength, "count": clip.count, "instruction": instruction,
+        "warning": cueWarning, "tempoEstimate": tempoHint ?? 0, "status": status,
         "notes": try pack(
           Array(
             clip.dropFirst(max(0, a["offset"] as? Int ?? 0)).prefix(
@@ -83,7 +181,7 @@ extension Editor {
       }
       let preview = a["preview"] as? Bool ?? true
       var (draft, conflicts) = try proposal(
-        phrase, at: t, layer: v, replace: preview || a["replace"] as? Bool == true)
+        phrase, at: t, layer: v, replace: preview || a["replace"] as? Bool == true, divided: isClip)
       response = [
         "preview": preview, "overlaps": conflicts, "notes": phrase.count, "start": t, "voice": v,
         "bars": draft.bars,
@@ -144,6 +242,7 @@ extension Editor {
       player.play()
     default: throw Problem("Unknown tool")
     }
+    response["part"] = score.index + 1
     response["revision"] = revision.uuidString
     response["selection"] = location
     return response

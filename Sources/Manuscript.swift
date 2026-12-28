@@ -23,11 +23,12 @@ struct Staff: View {
   let width: Double
   var s: Score { e.score }
   var showTab: Bool { s.guitar && e.tab }
-  var height: Double { showTab ? 238 : 162 }
+  var height: Double { showTab || s.piano ? 245 : 162 }
   var base: Int { step(s.guitar ? 52 : s.instrument == 4 ? 43 : 64) }
   var per: Int { width > 990 ? 4 : width > 715 ? 3 : 2 }
   var first: Int { row * per }
-  var w: Double { (width - 70) / Double(per) }
+  var margin: Double { 78 + Double(abs(s.key(first))) * 9 }
+  var w: Double { (width - margin) / Double(per) }
   var local: [Note] { s.notes.filter { $0.t < (first + per) * s.span && $0.end > first * s.span } }
   // Split at the barline and at representable durations. Keep a shared ID for editing.
   var segments: [Note] {
@@ -48,14 +49,18 @@ struct Staff: View {
   }
   func x(_ t: Int) -> Double {
     let b = t / s.span - first
-    return 70 + Double(b) * w + 20 + Double(t % s.span) / Double(s.span) * (w - 27)
+    return margin + Double(b) * w + 20 + Double(t % s.span) / Double(s.span) * (w - 27)
   }
-  func y(_ n: Note) -> Double { 92 - Double(step(n.p) - base) * 5 }
+  func y(_ n: Note) -> Double {
+    let lower = s.piano && n.stave == 2
+    let flat = s.key(n.t / s.span) < 0 && pitches[n.p % 12].count > 1
+    return (lower ? 194 : 92) - Double(step(n.p) + (flat ? 1 : 0) - (lower ? step(43) : base)) * 5
+  }
   func click(_ point: CGPoint) {
-    let col = Int(floor((point.x - 70) / w))
+    let col = Int(floor((point.x - margin) / w))
     let b = first + col
     guard col >= 0, col < per, b < s.bars else { return }
-    let rel = (point.x - 90 - Double(col) * w) / (w - 27) * Double(s.span)
+    let rel = (point.x - margin - 20 - Double(col) * w) / (w - 27) * Double(s.span)
     let t = b * s.span + min(s.span - 1, max(0, Int(rel.rounded())))
     let isTab = showTab && point.y > 126
     let string = min(6, max(1, Int(((point.y - 144) / 12).rounded()) + 1))
@@ -76,8 +81,15 @@ struct Staff: View {
       if isTab {
         e.enter(s.tuning[string - 1] + s.capo)
       } else {
-        let line = base + Int(((92 - point.y) / 5).rounded())
-        e.enter(line / 7 * 12 + naturals[line % 7])
+        let lower = s.piano && point.y > 123
+        let line = (lower ? step(43) : base) + Int((((lower ? 194 : 92) - point.y) / 5).rounded())
+        guard line >= 0 else { return }
+        let natural = line / 7 * 12 + naturals[line % 7]
+        let key = s.key(b)
+        let altered = (key < 0 ? [11, 4, 9, 2, 7, 0, 5] : [5, 0, 7, 2, 9, 4, 11]).prefix(abs(key))
+        e.enter(
+          natural + (altered.contains(natural % 12) ? (key < 0 ? -1 : 1) : 0),
+          staff: s.piano ? (lower ? 2 : 1) : nil)
       }
     }
   }
@@ -105,14 +117,14 @@ struct Staff: View {
         c.fill(glyph(code, x, y, scale), with: .color(color))
       }
       let count = min(per, s.bars - first)
-      let end = 70 + Double(count) * w
+      let end = margin + Double(count) * w
       guard count > 0 else { return }
-      let notes = segments
+      let notes = segments.sorted { $0.t < $1.t }
       let ends = Dictionary(uniqueKeysWithValues: local.map { ($0.id, $0.end) })
-      let endY: Double = showTab ? 204 : 92
+      let endY: Double = showTab ? 204 : s.piano ? 194 : 92
       for col in 0..<count {
         let b = first + col
-        let left = 70 + Double(col) * w
+        let left = margin + Double(col) * w
         let here = e.cursor / s.span == b
         if here {
           c.fill(
@@ -121,8 +133,36 @@ struct Staff: View {
               cornerRadius: 5), with: .color(teal.opacity(0.055)))
         }
         label(String(b + 1), left + 6, 20, 11, here ? teal : ink.opacity(0.52), here)
-        if !notes.contains(where: { $0.t < (b + 1) * s.span && $0.end > b * s.span }) {
-          mark(0xE4E3, left + w / 2 - 6, 62)
+        if col > 0 && s.key(b) != s.key(b - 1) {
+          let key = s.key(b)
+          label(
+            key == 0 ? "♮" : String(abs(key)) + (key < 0 ? "♭" : "♯"), left + 33, 20, 12, teal, true
+          )
+        }
+        for staff in 1...(s.piano ? 2 : 1) {
+          let inside = notes.filter { $0.t / s.span == b && (!s.piano || $0.stave == staff) }
+          let dy: Double = staff == 1 ? 0 : 102
+          if inside.isEmpty {
+            mark(0xE4E3, left + w / 2 - 6, 62 + dy)
+            continue
+          }
+          let voices = Set(inside.map(\.v))
+          for v in voices {
+            let sy = dy + 72 + (voices.count == 1 ? 0 : v % 2 == 0 ? 18 : -18)
+            var pos = b * s.span
+            let layer = inside.filter { $0.v == v }
+            while pos < (b + 1) * s.span {
+              if let until = layer.filter({ $0.t <= pos && $0.end > pos }).map(\.end).max() {
+                pos = until
+                continue
+              }
+              let gap = (layer.first { $0.t > pos }?.t ?? (b + 1) * s.span) - pos
+              let length = [8, 4, 2, 1].first { $0 <= gap }!
+              let code = [8: 0xE4E4, 4: 0xE4E5, 2: 0xE4E6, 1: 0xE4E7][length]!
+              mark(code, x(pos) - 5, sy, 0.9, ink.opacity(0.72))
+              pos += length
+            }
+          }
         }
         line(left + w, 52, left + w, endY)
         if b == s.bars - 1 {
@@ -136,9 +176,30 @@ struct Staff: View {
       }
       line(0, 52, 0, endY)
       mark(s.instrument == 4 ? 0xE062 : s.guitar ? 0xE052 : 0xE050, 8, s.instrument == 4 ? 62 : 82)
-      if row == 0 {
-        mark(0xE080 + s.beats, 47, 62)
-        mark(0xE084, 47, 82)
+      if s.piano {
+        for i in 0...4 {
+          let a = 154 + Double(i) * 10
+          line(0, a, end, a)
+        }
+        mark(0xE062, 8, 164)
+      }
+      for staff in 1...(s.piano ? 2 : 1) {
+        let dy: Double = staff == 1 ? 0 : 102
+        let key = s.key(first)
+        let ys = key < 0 ? [72, 57, 77, 62, 82, 67, 87] : [52, 67, 47, 62, 77, 57, 72]
+        for i in 0..<abs(key) {
+          mark(
+            key < 0 ? 0xE260 : 0xE262, 40 + 9 * Double(i),
+            dy + Double(ys[i]) + ((staff == 2 || s.instrument == 4) ? 10 : 0), 0.87)
+        }
+        if row == 0 {
+          for (i, c) in String(s.beats).enumerated() {
+            mark(
+              0xE080 + c.wholeNumberValue!, margin - 23 + 11 * Double(i) - (s.beats >= 10 ? 6 : 0),
+              62 + dy)
+          }
+          mark(0xE080 + s.meterUnit, margin - 23, 82 + dy)
+        }
       }
       if showTab {
         for i in 0...5 {
@@ -153,6 +214,18 @@ struct Staff: View {
         c.fill(
           Path(ellipseIn: CGRect(x: x(at) - 3, y: 30, width: 6, height: 6)), with: .color(teal))
       }
+      if e.panel == 0 && e.previewClip {
+        for n in e.clip
+        where (n.t + e.cursor) / s.span >= first && (n.t + e.cursor) / s.span < first + count {
+          var ghost = n
+          ghost.t += e.cursor
+          let yy = y(ghost)
+          let xx = x(ghost.t)
+          mark(0xE0A4, xx - 6, yy, 1, teal.opacity(0.5))
+          line(xx + 5, yy, xx + 5, yy - 28, 1.1, teal.opacity(0.5))
+        }
+      }
+      var accidentals = [Int: Int]()
       var groups = [Int: [Note]]()
       for n in notes where n.d == 2 && n.t >= first * s.span {
         groups[(n.t / 4) * 10 + n.v, default: []].append(n)
@@ -167,12 +240,28 @@ struct Staff: View {
             Path(ellipseIn: CGRect(x: xx - 12, y: yy - 12, width: 24, height: 24)),
             with: .color(teal.opacity(0.16)))
         }
-        if yy <= 42 || yy >= 102 {
-          for a in stride(from: yy < 52 ? 42.0 : 102.0, through: yy, by: yy < 52 ? -10 : 10) {
+        let dy: Double = s.piano && n.stave == 2 ? 102 : 0
+        if yy <= 42 + dy || yy >= 102 + dy {
+          for a in stride(
+            from: yy < 52 + dy ? 42 + dy : 102 + dy, through: yy, by: yy < 52 + dy ? -10 : 10)
+          {
             line(xx - 10, a, xx + 10, a, 1.1)
           }
         }
-        if pitches[n.p % 12].count > 1 { mark(0xE262, xx - 17, yy, 0.84, color) }
+        let key = s.key(start / s.span)
+        let alteration = pitches[n.p % 12].count > 1 ? (key < 0 ? -1 : 1) : 0
+        let natural = (n.p - alteration) % 12
+        let affected = (key < 0 ? [11, 4, 9, 2, 7, 0, 5] : [5, 0, 7, 2, 9, 4, 11]).prefix(abs(key))
+        let address = start / s.span * 256 + (n.p - alteration) + (dy > 0 ? 128 : 0)
+        let previous = accidentals[address] ?? (affected.contains(natural) ? (key < 0 ? -1 : 1) : 0)
+        if previous != alteration { mark(0xE261 + alteration, xx - 17, yy, 0.84, color) }
+        accidentals[address] = alteration
+        if let finger = n.finger { label(String(finger), xx + 10, yy - 14, 10, teal) }
+        if let technique = n.technique, !technique.isEmpty {
+          label(
+            ["hammer-on": "H", "pull-off": "P", "slide": "↗", "harmonic": "◇", "let-ring": "l.r."][
+              technique] ?? "", xx, showTab ? 132 : yy + 17, 10, ink)
+        }
         mark(
           n.d >= 16 ? 0xE0A2 : n.d >= 8 ? 0xE0A3 : 0xE0A4, xx - (n.d >= 16 ? 8 : 6), yy, 1, color)
         if [3, 6, 12].contains(n.d) { mark(0xE1E7, xx + 9, yy - 2, 0.92, color) }
@@ -224,7 +313,7 @@ struct Manuscript: View {
       let w = max(610, min(1120, (geo.size.width - 46) / e.zoom - 96))
       let per = w > 990 ? 4 : w > 715 ? 3 : 2
       let rows = (e.score.bars + per - 1) / per
-      let h = Double(rows) * (e.score.guitar && e.tab ? 238 : 162) + 198
+      let h = Double(rows) * ((e.score.guitar && e.tab) || e.score.piano ? 245 : 162) + 198
       ScrollViewReader { proxy in
         ScrollView([.vertical, .horizontal]) {
           VStack(spacing: 0) {

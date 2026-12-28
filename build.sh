@@ -5,7 +5,7 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
 app="$PWD/Nota Bene.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources" .build/cache
 cp Resources/Info.plist "$app/"
-cp Resources/Bravura* Scripts/analyze.py "$app/Resources/"
+cp Resources/Bravura* Scripts/analyze.py Scripts/transcribe.py Scripts/import_score.py "$app/Resources/"
 icons=.build/AppIcon.iconset
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
